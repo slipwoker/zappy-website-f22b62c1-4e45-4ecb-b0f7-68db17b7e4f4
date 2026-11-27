@@ -230,6 +230,9 @@
   var ECOM_MODE = "";
   var IS_CATALOG = false;
   var IS_FULL = false;
+  var DIRECT_GA = false;
+  var DIRECT_META = false;
+  var GA_SEND_TO = "";
 
   var ECOM_ALIAS = {
     begin_checkout: 'checkout_started',
@@ -475,16 +478,18 @@
   }
   window.zappyFlushPendingMetaEvents = flushPendingMetaEvents;
 
-  var metaFlushAttempts = 0;
-  var metaFlushTimer = setInterval(function() {
-    metaFlushAttempts++;
-    flushPendingMetaEvents();
-    var pendingLen = 0;
-    try { pendingLen = (window.__zappyPendingMetaEvents || []).length; } catch (e) {}
-    if ((pendingLen === 0 && typeof window.fbq === 'function') || metaFlushAttempts > 60) {
-      clearInterval(metaFlushTimer);
-    }
-  }, 500);
+  if (DIRECT_META) {
+    var metaFlushAttempts = 0;
+    var metaFlushTimer = setInterval(function() {
+      metaFlushAttempts++;
+      flushPendingMetaEvents();
+      var pendingLen = 0;
+      try { pendingLen = (window.__zappyPendingMetaEvents || []).length; } catch (e) {}
+      if ((pendingLen === 0 && typeof window.fbq === 'function') || metaFlushAttempts > 60) {
+        clearInterval(metaFlushTimer);
+      }
+    }, 500);
+  }
 
   /**
    * Fire a marketing event to first-party analytics + GA4/GTM/Meta when present.
@@ -524,7 +529,9 @@
         } catch (e1) {}
       }
 
-      // GTM / dataLayer — platform-standard ecommerce event names
+      // GTM / dataLayer — platform-standard ecommerce event names.
+      // Always push. A bare gtag.js snippet ignores plain event objects;
+      // a GTM container is what turns them into GA4/Ads hits.
       if (!purchaseAlreadySent) {
         try {
           window.dataLayer = window.dataLayer || [];
@@ -535,9 +542,12 @@
             if (ga4ForGtm.value != null) ecommerce.value = ga4ForGtm.value;
             if (ga4ForGtm.currency) ecommerce.currency = ga4ForGtm.currency;
             if (ga4ForGtm.items) ecommerce.items = ga4ForGtm.items;
+            // Clear first so GTM does not merge this hit with the previous ecommerce object.
+            window.dataLayer.push({ ecommerce: null });
             window.dataLayer.push({ event: plat.gtm, ecommerce: ecommerce });
             // Secondary Zappy-specific trigger for merchants who want it
             if (eventId === 'checkout_complete' || eventId === 'checkout_started') {
+              window.dataLayer.push({ ecommerce: null });
               window.dataLayer.push({ event: eventId, ecommerce: ecommerce });
             }
           } else {
@@ -549,31 +559,49 @@
           }
         } catch (e2) {}
 
-        // GA4 gtag
-        try {
-          if (typeof window.gtag === 'function') {
-            window.gtag('event', plat.ga4, buildGa4Params(eventId, metadata));
-          }
-        } catch (e3) {}
+        // Direct Google Analytics snippet only. GTM also defines window.gtag;
+        // calling it then sends the same event again to every Google tag the
+        // container loaded. send_to keeps a direct GA install off those tags
+        // when the merchant also has GTM.
+        if (DIRECT_GA) {
+          try {
+            if (typeof window.gtag === 'function') {
+              var gaParams = buildGa4Params(eventId, metadata);
+              if (GA_SEND_TO && gaParams && typeof gaParams === 'object') {
+                var gaCopy = {};
+                for (var gk in gaParams) {
+                  if (Object.prototype.hasOwnProperty.call(gaParams, gk)) gaCopy[gk] = gaParams[gk];
+                }
+                gaCopy.send_to = GA_SEND_TO;
+                gaParams = gaCopy;
+              }
+              window.gtag('event', plat.ga4, gaParams);
+            }
+          } catch (e3) {}
+        }
 
         if (oid) markPurchaseFired(oid);
       }
 
-      // Meta Pixel — live sites lazy-load fbq after marketing consent. If the
-      // stub is not defined yet, queue and flush when the pixel arrives.
-      try {
-        if (purchaseMetaAlreadySent) {
-          // already delivered to Meta
-        } else {
-          var metaParams = buildMetaParams(eventId, metadata);
-          if (typeof window.fbq === 'function') {
-            window.fbq('track', plat.meta, metaParams);
-            if (oid) markPurchaseMetaFired(oid);
+      // Meta Pixel — only the Zappy pixel integration. A pixel pasted inside
+      // GTM already initializes fbq; calling it from here would double-count.
+      // Live sites lazy-load fbq after marketing consent. If the stub is not
+      // defined yet, queue and flush when the pixel arrives.
+      if (DIRECT_META) {
+        try {
+          if (purchaseMetaAlreadySent) {
+            // already delivered to Meta
           } else {
-            enqueueMetaEvent(plat.meta, metaParams, eventId === 'checkout_complete' ? oid : null);
+            var metaParams = buildMetaParams(eventId, metadata);
+            if (typeof window.fbq === 'function') {
+              window.fbq('track', plat.meta, metaParams);
+              if (oid) markPurchaseMetaFired(oid);
+            } else {
+              enqueueMetaEvent(plat.meta, metaParams, eventId === 'checkout_complete' ? oid : null);
+            }
           }
-        }
-      } catch (e4) {}
+        } catch (e4) {}
+      }
     } catch (err) {}
   };
 
@@ -1412,7 +1440,7 @@ body:has(.zappy-announcement-bar) main > section[class*="hero"]:first-of-type {
     <div class="home-intro-section__content">
       <h2 class="home-intro-section__heading">Meet Lyn Miller Mr Boynton Beach</h2>
       <h3 class="home-intro-section__subheading">this is all I do and I do it well !&nbsp;</h3>
-      <h3><span style="color: #efe6c8 !important">For over 24 years, Lyn Miller has helped buyers and sellers navigate the Palm Beach County market with honesty and personal service. Specializing in Boca Raton, West Palm Beach, Delray Beach, and surrounding communities, he works with everyone from first-time buyers to luxury sellers and investors. Lyn pairs old-school customer care with modern marketing and technology to make every transaction smooth from start to finish. With over 100 five-star reviews on Zillow and Google, his clients value his responsiveness, experience, and dedication. If you’re thinking of buying, selling, or investing in South Florida, Lyn would be honored to help.</span></h3>
+      <h3 style="color: rgb(243, 238, 220) !important;">&nbsp; Lyn Miller - Palm Beach County Realtor | Continental Properties<br>Lyn Miller is an experienced, full-time Realtor serving Boca Raton, Boynton Beach and throughout Palm Beach County, Florida. Licensed since September 2002, Lyn has proudly spent his entire real estate career with Continental Properties, providing buyers, sellers and investors with professional, personalized real estate services.<br>With over 24 years of experience and more than 100 positive client reviews on both Zillow and Google, Lyn has built his reputation on honesty, integrity, communication, local market knowledge and exceptional customer service.<br>Lyn specializes in residential real estate, including single-family homes, condominiums, townhomes, active 55+ communities, new construction, investment properties and vacation rentals.<br>As a real estate investor and vacation rental owner himself, Lyn brings firsthand knowledge and practical experience to clients looking to purchase investment properties or generate rental income in South Florida.<br>Whether you are buying your first home, selling your current property, relocating to Florida, downsizing or investing in real estate, Lyn is committed to protecting your interests and guiding you through every step of the transaction.<br>His primary service areas include Boca Raton, Boynton Beach, Delray Beach, West Palm Beach, Lake Worth Beach, Lantana, Greenacres, Wellington and surrounding Palm Beach County communities.<br>Lyn also assists out-of-state property owners and families navigating the sale of inherited properties.<br>For Lyn, real estate is not a part-time job. It is his full-time profession and has been since 2002.<br>"This is all I do &amp; I do it well."&nbsp;&nbsp;</h3>
       
       
       <!-- Value Points -->
@@ -1441,7 +1469,7 @@ body:has(.zappy-announcement-bar) main > section[class*="hero"]:first-of-type {
     <!-- Image Column -->
     <div class="home-intro-section__image-wrapper">
       <div class="home-intro-section__image-ring">
-        <div data-zappy-zoom-wrapper="true" data-element-id="img-1780952407361-dghua5eqv" data-element-type="image" data-zappy-zoom-wrapper-width="384px" data-zappy-zoom-wrapper-height="600px" data-zappy-zoom-wrapper-width-mode="px" data-zappy-zoom-wrapper-align="center" style="position: relative !important; overflow: hidden !important; width: 384px !important; max-width: 100% !important; margin-left: auto !important; margin-right: auto !important; height: 600px !important; display: block !important;" data-zappy-zoom-clip="true" data-zappy-wrapper-margins-applied="true"><img decoding="async" data-placeholder="home-intro-image-1" data-context="A charismatic, smiling host figure with a warm, approachable demeanor, styled in relaxed yet polished coastal attire, set against a soft beach sunset background, circular framing with a thin gold ring accent" width="400" height="400" src="/assets/site-home-intro-image-1-1780955714176-o48wka.webp?v=1780955716036" alt="Portrait of Mr. Boynton Beach, a warm and inviting local host" data-element-type="image" data-element-id="img-1780952407361-dghua5eqv" style="border-radius: 8px; object-position: 50% 50% !important; display: block !important; object-fit: fill !important; width: 121.043% !important; height: 100% !important; max-width: none !important; margin: 0px !important; position: absolute !important; left: -10.5214% !important; top: 0% !important; max-height: none !important;" data-zappy-object-position="50% 50%" data-zappy-zoom="0.9" data-zappy-original-width="384" data-zappy-original-height="600" loading="lazy" fetchpriority="low"></div>
+        <div data-zappy-zoom-wrapper="true" data-element-id="img-1780952407361-dghua5eqv" data-element-type="image" data-zappy-zoom-wrapper-width="384px" data-zappy-zoom-wrapper-height="600px" data-zappy-zoom-wrapper-width-mode="px" data-zappy-zoom-wrapper-align="center" style="position: relative !important; overflow: hidden !important; width: 384px !important; max-width: 100% !important; margin-left: auto !important; margin-right: auto !important; height: 600px !important; display: block !important;" data-zappy-zoom-clip="true" data-zappy-wrapper-margins-applied="true"><img decoding="async" data-placeholder="home-intro-image-1" data-context="A charismatic, smiling host figure with a warm, approachable demeanor, styled in relaxed yet polished coastal attire, set against a soft beach sunset background, circular framing with a thin gold ring accent" width="400" height="400" src="/assets/site-home-intro-image-1-1780955714176-o48wka.webp?v=1780955716036" alt="Portrait of Mr. Boynton Beach, a warm and inviting local host" data-element-type="image" data-element-id="img-1780952407361-dghua5eqv" style="border-radius: 8px; object-position: 50% 50% !important; display: block !important; object-fit: fill !important; width: 121.042% !important; height: 100% !important; max-width: none !important; margin: 0px !important; position: absolute !important; left: -10.5208% !important; top: 0% !important; max-height: none !important;" data-zappy-object-position="50% 50%" data-zappy-zoom="0.9" data-zappy-original-width="384" data-zappy-original-height="600" loading="lazy" fetchpriority="low"></div>
       </div>
       <!-- Decorative wavy line accent -->
       <svg class="home-intro-section__wave-accent" data-no-icon-edit="true" aria-hidden="true" width="120" height="40" viewBox="0 0 120 40" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -1472,7 +1500,7 @@ body:has(.zappy-announcement-bar) main > section[class*="hero"]:first-of-type {
         <div class="home-features-section__card-body"><h3 class="home-features-section__card-title">Lisa Posta&nbsp; 561-289-4534&nbsp;</h3><p class="home-features-section__card-text" style="color: rgb(31, 31, 31) !important;">&nbsp; Born in Key West and proudly serving South Florida for more than 23 years, Lisa Posta has helped hundreds of families, Realtors, and builders navigate the path to homeownership. A former Miami Dolphins Cheerleader, Lisa brings that same energy, dedication, and team spirit to every client she serves. Known for her responsiveness, local expertise, and personalized service, Lisa works directly with her clients from application to closing, making the mortgage process simple, smooth, and stress-free.&nbsp; &nbsp;</p><div class="home-features-section__logo-area"><img src="/assets/mr-boynton-beach-beach-lifestyle-logo.webp" alt="Broker logo" loading="lazy" data-element-type="image" data-element-id="img-1787753651711-4esup0pbu" decoding="async"></div></div>
       </article><article class="home-features-section__card" data-grid-item-index="1">
         <figure class="home-features-section__card-media">
-          <input type="checkbox" id="zappy-lightbox-toggle-img-1780951969478-5ib5g86np" class="zappy-lightbox-toggle" data-zappy-image-lightbox="true"><label class="zappy-lightbox-trigger" for="zappy-lightbox-toggle-img-1780951969478-5ib5g86np" data-zappy-image-lightbox="true"><div data-zappy-zoom-wrapper="true" data-element-id="img-1780951969478-5ib5g86np" data-element-type="image" data-zappy-zoom-wrapper-width="377px" data-zappy-zoom-wrapper-height="252px" data-zappy-zoom-wrapper-width-mode="card-slot" data-zappy-zoom-wrapper-align="center" style="cursor: pointer; position: relative !important; overflow: hidden !important; width: 100% !important; max-width: 100% !important; margin-left: auto !important; margin-right: auto !important; height: 252px !important; display: block !important; padding-bottom: 0px !important; min-height: 0px !important; max-height: none !important;" data-zappy-zoom-clip="true" data-zappy-wrapper-margins-applied="true" data-zappy-card-slot-fill="1" data-zappy-zoom-aspect-ratio="0.669031" data-zappy-click-action="expand"><img decoding="async" data-placeholder="home-features-image-1" data-context="A happy multi-generational family enjoying a sunny beach day in Boynton Beach, Florida, with golden sand, turquoise water, and a colorful beach umbrella, warm natural light, magazine editorial style" width="600" height="400" src="/assets/image-1787753696558-0oqyrc.webp?v=1787753699326" alt="Family enjoying a sunny beach day in Boynton Beach" data-element-type="image" data-element-id="img-1780951969478-5ib5g86np" style="object-position: 50% 33% !important; display: block; object-fit: cover; margin: 0px !important; left: -6.7% !important; top: -21.1135% !important; width: 110% !important; height: 231.959% !important; max-width: none !important; max-height: none !important; position: absolute !important;" data-zappy-zoom="1.1" data-zappy-original-width="377.0625" data-zappy-original-height="251.6875" data-zappy-object-position="50% 33%" data-zappy-click-action="expand" loading="lazy" fetchpriority="low"></div></label>
+          <input type="checkbox" id="zappy-lightbox-toggle-img-1780951969478-5ib5g86np" class="zappy-lightbox-toggle" data-zappy-image-lightbox="true"><label class="zappy-lightbox-trigger" for="zappy-lightbox-toggle-img-1780951969478-5ib5g86np" data-zappy-image-lightbox="true"><div data-zappy-zoom-wrapper="true" data-element-id="img-1780951969478-5ib5g86np" data-element-type="image" data-zappy-zoom-wrapper-width="377px" data-zappy-zoom-wrapper-height="252px" data-zappy-zoom-wrapper-width-mode="card-slot" data-zappy-zoom-wrapper-align="center" style="cursor: pointer; position: relative !important; overflow: hidden !important; width: 100% !important; max-width: 100% !important; margin-left: auto !important; margin-right: auto !important; height: 252px !important; display: block !important; padding-bottom: 0px !important; min-height: 0px !important; max-height: none !important;" data-zappy-zoom-clip="true" data-zappy-wrapper-margins-applied="true" data-zappy-card-slot-fill="1" data-zappy-zoom-aspect-ratio="0.669031" data-zappy-click-action="expand"><img decoding="async" data-placeholder="home-features-image-1" data-context="A happy multi-generational family enjoying a sunny beach day in Boynton Beach, Florida, with golden sand, turquoise water, and a colorful beach umbrella, warm natural light, magazine editorial style" width="600" height="400" src="/assets/image-1787753696558-0oqyrc.webp?v=1787753699326" alt="Family enjoying a sunny beach day in Boynton Beach" data-element-type="image" data-element-id="img-1780951969478-5ib5g86np" style="display: block; object-position: 50% 33% !important; object-fit: fill !important; margin-top: 0px !important; margin-bottom: 0px !important; left: 26.289% !important; top: 0% !important; width: 47.4221% !important; height: 100% !important; max-width: none !important; max-height: none !important; position: absolute !important;" data-zappy-zoom="0.5" data-zappy-original-width="377.0625" data-zappy-original-height="251.6875" data-zappy-object-position="50% 33%" data-zappy-click-action="expand" loading="lazy" fetchpriority="low"></div></label>
         </figure>
         <div class="home-features-section__card-body">
           <h3 class="home-features-section__card-title">Charlie Eelman 609-649-8355</h3>
